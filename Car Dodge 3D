@@ -1,1 +1,516 @@
 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Car Dodge 3D</title>
+<style>
+  body { margin: 0; background: #111; color: #fff; font-family: Arial, sans-serif;
+         display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; }
+  canvas { border: 4px solid #eee; max-width: 95vw; max-height: 74vh; touch-action: none; background: #000; }
+  .hint { margin-top: 10px; font-size: 13px; opacity: .8; text-align: center; max-width: 95vw; }
+  .btns { display: none; margin-top: 10px; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  .btns button { font-size: 24px; padding: 12px 22px; border: 0; border-radius: 10px; background: #444; color: #fff; }
+  @media (pointer: coarse) { .btns { display: flex; } }
+</style>
+</head>
+<body>
+<canvas id="game" width="480" height="640"></canvas>
+<div class="hint">
+  Garage: ← → choose car, ↑ ↓ change paint (or keys 1-4), Enter/Space to start<br>
+  Drive: ← → steer, ↑/W faster, ↓/S brake, M auto/manual speed, C garage, Space retry
+</div>
+<div class="btns">
+  <button id="left">◀</button>
+  <button id="down">▼</button>
+  <button id="up">▲</button>
+  <button id="right">▶</button>
+  <button id="mode" style="font-size:15px">AUTO/MAN</button>
+  <button id="garage" style="font-size:15px">GARAGE</button>
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+
+// ---------- camera / projection ----------
+const F = 400, HZ = 250, CAMY = 3.0, NEAR = 1.0;
+const ROAD_HALF = 4;
+const PLAYER_Z = 9;
+const LANES_X = [-3, -1, 1, 3];
+
+let camX = 0;
+let curve = 0;
+
+function proj(x, y, z) {
+  const s = F / z;
+  return [W / 2 + (x + curve * z * z - camX) * s, HZ + (CAMY - y) * s];
+}
+
+// ---------- paints ----------
+const PAINTS = [
+  { name: "Blue",   c: [59, 130, 246] },
+  { name: "Red",    c: [230, 57, 70] },
+  { name: "Green",  c: [34, 160, 90] },
+  { name: "Orange", c: [244, 140, 40] },
+  { name: "Purple", c: [168, 85, 247] },
+  { name: "Yellow", c: [250, 204, 21] },
+  { name: "White",  c: [236, 236, 236] },
+  { name: "Black",  c: [45, 45, 55] }
+];
+
+// ---------- cars ----------
+// parts: [dx, yBottom, dz, width, height, length, colorKey]
+// colorKey: b = paint, g = glass, r = roof (darker paint), d = dark trim, w = white
+const CARS = [
+  {
+    name: "Rookie", desc: "Balanced hatchback", paint: 0,
+    maxSpeed: 4.2, accel: 0.030, steer: 0.32,
+    w: 1.7, l: 3.8, wz: [-1.15, 1.15], wh: 0.55, wl: 0.7,
+    lx: 0.6, ly: 0.45, rear: -1.9,
+    parts: [
+      [0, 0.2, 0, 1.7, 0.6, 3.8, "b"],
+      [0, 0.8, 0.1, 1.4, 0.6, 1.9, "g"],
+      [0, 1.4, 0.1, 1.3, 0.12, 1.6, "r"]
+    ]
+  },
+  {
+    name: "Sprinter", desc: "Low, fast sports car", paint: 1,
+    maxSpeed: 5.0, accel: 0.040, steer: 0.34,
+    w: 1.8, l: 4.2, wz: [-1.3, 1.3], wh: 0.5, wl: 0.75,
+    lx: 0.65, ly: 0.35, rear: -2.1,
+    parts: [
+      [0, 0.15, 0, 1.8, 0.45, 4.2, "b"],
+      [0, 0.6, -0.2, 1.3, 0.42, 1.8, "g"],
+      [0, 1.02, -0.2, 1.2, 0.1, 1.4, "r"],
+      [0, 0.6, 1.0, 0.45, 0.03, 1.9, "w"],
+      [0, 0.85, -1.95, 1.7, 0.08, 0.4, "d"]
+    ]
+  },
+  {
+    name: "Cruiser", desc: "Tall, tough SUV", paint: 2,
+    maxSpeed: 3.7, accel: 0.022, steer: 0.28,
+    w: 1.9, l: 4.0, wz: [-1.3, 1.3], wh: 0.75, wl: 0.8,
+    lx: 0.7, ly: 0.8, rear: -2.0,
+    parts: [
+      [0, 0.3, 0, 1.9, 0.8, 4.0, "b"],
+      [0, 1.1, -0.1, 1.7, 0.7, 3.0, "g"],
+      [0, 1.8, -0.1, 1.7, 0.1, 2.9, "r"],
+      [0, 1.9, -0.1, 1.4, 0.08, 2.4, "d"]
+    ]
+  },
+  {
+    name: "Hauler", desc: "Slow, heavy truck", paint: 3,
+    maxSpeed: 3.0, accel: 0.015, steer: 0.22,
+    w: 2.0, l: 4.7, wz: [-1.6, 1.4], wh: 0.85, wl: 0.9,
+    lx: 0.75, ly: 0.9, rear: -2.3,
+    parts: [
+      [0, 0.35, 1.55, 1.9, 1.15, 1.7, "w"],
+      [0, 1.05, 1.7, 1.75, 0.5, 1.0, "g"],
+      [0, 0.4, -0.8, 2.0, 1.6, 3.0, "b"],
+      [0, 0.25, -2.35, 1.9, 0.25, 0.2, "d"]
+    ]
+  }
+];
+
+// ---------- state ----------
+let state = "menu";          // "menu" | "play"
+let carIdx = 0;
+const paintIdx = CARS.map(c => c.paint);
+let player, enemies, scenery, speed, autoSpeed, dist, spawnTimer, gameOver, best = 0, shake = 0;
+let autoMode = true;         // true: speed rises on its own (you can still override). false: you control it (M)
+const keys = {};
+let touchDir = 0;
+
+function car() { return CARS[carIdx]; }
+
+function resetWorld() {
+  player = { x: state === "menu" ? 0 : 1, vx: 0 };
+  enemies = [];
+  scenery = [];
+  for (let i = 0; i < 40; i++) addScenery(10 + i * 5 + Math.random() * 4);
+  speed = 1.6;
+  autoSpeed = 1.6;
+  dist = 0;
+  spawnTimer = 0;
+  gameOver = false;
+  shake = 0;
+  camX = 0;
+}
+
+function startGame() { state = "play"; resetWorld(); }
+function goGarage() { state = "menu"; resetWorld(); }
+
+function addScenery(z) {
+  const side = Math.random() < 0.5 ? -1 : 1;
+  scenery.push({ x: side * (6 + Math.random() * 9), z, s: 0.8 + Math.random() * 0.8 });
+}
+
+function spawnWave() {
+  const lanes = LANES_X.slice().sort(() => Math.random() - 0.5);
+  const count = Math.random() < 0.3 ? 2 : 1;       // never block all lanes
+  for (let i = 0; i < count; i++) {
+    enemies.push({
+      x: lanes[i],
+      z: 200,
+      def: CARS[Math.floor(Math.random() * CARS.length)],
+      col: PAINTS[Math.floor(Math.random() * PAINTS.length)].c
+    });
+  }
+}
+
+// ---------- drawing helpers ----------
+function mul(c, k) { return [c[0] * k, c[1] * k, c[2] * k]; }
+function shade(c, k) {
+  return `rgb(${Math.min(255, c[0] * k) | 0},${Math.min(255, c[1] * k) | 0},${Math.min(255, c[2] * k) | 0})`;
+}
+
+function poly(pts, fill) {
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const p = proj(pts[i][0], pts[i][1], pts[i][2]);
+    if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+// 3D box: x,z = ground center, y = bottom
+function box(x, y, z, w, h, l, col) {
+  const x0 = x - w / 2, x1 = x + w / 2;
+  const y0 = y, y1 = y + h;
+  let z0 = z - l / 2, z1 = z + l / 2;
+  if (z1 <= NEAR) return;
+  if (z0 < NEAR) z0 = NEAR;
+
+  ctx.globalAlpha = Math.max(0, Math.min(1, (200 - z) / 60));
+  const cxAtZ = camX - curve * z * z;
+
+  if (cxAtZ < x0) poly([[x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0]], shade(col, 0.6));
+  if (cxAtZ > x1) poly([[x1,y0,z0],[x1,y0,z1],[x1,y1,z1],[x1,y1,z0]], shade(col, 0.6));
+  if (CAMY > y1)  poly([[x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1]], shade(col, 1.15));
+  poly([[x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0]], shade(col, 0.85));
+  ctx.globalAlpha = 1;
+}
+
+function partColor(key, paint) {
+  switch (key) {
+    case "b": return paint;
+    case "g": return [90, 150, 200];
+    case "r": return mul(paint, 0.88);
+    case "d": return [40, 40, 44];
+    case "w": return [235, 235, 235];
+  }
+  return paint;
+}
+
+function drawCar(def, x, z, paint) {
+  const tire = [20, 20, 20];
+  for (const sx of [-1, 1]) {
+    for (const wz of def.wz) {
+      box(x + sx * def.w / 2, 0, z + wz, 0.3, def.wh, def.wl, tire);
+    }
+  }
+  for (const p of def.parts) {
+    box(x + p[0], p[1], z + p[2], p[3], p[4], p[5], partColor(p[6], paint));
+  }
+  const zr = z + def.rear - 0.03;
+  box(x - def.lx, def.ly, zr, 0.35, 0.18, 0.05, [255, 40, 40]);
+  box(x + def.lx, def.ly, zr, 0.35, 0.18, 0.05, [255, 40, 40]);
+}
+
+function drawTree(o) {
+  box(o.x, 0, o.z, 0.4 * o.s, 1.3 * o.s, 0.4 * o.s, [101, 67, 33]);
+  box(o.x, 1.3 * o.s, o.z, 2 * o.s, 2.4 * o.s, 2 * o.s, [34, 120, 50]);
+}
+
+function drawRoad() {
+  const SEG = 6;
+  const off = dist % SEG;
+  const base = Math.floor(dist / SEG);
+  for (let k = 34; k >= 0; k--) {
+    let za = k * SEG - off, zb = (k + 1) * SEG - off;
+    if (zb <= NEAR) continue;
+    if (za < NEAR) za = NEAR;
+    const n = base + k;
+    const yA = HZ + CAMY * F / za, yB = HZ + CAMY * F / zb;
+
+    ctx.fillStyle = n % 2 ? "#2f7d32" : "#3a8f3d";
+    ctx.fillRect(0, yB, W, yA - yB + 1);
+
+    poly([[-ROAD_HALF,0,za],[ROAD_HALF,0,za],[ROAD_HALF,0,zb],[-ROAD_HALF,0,zb]], n % 2 ? "#3a3a3a" : "#444");
+    const rc = n % 2 ? "#ffffff" : "#d32f2f";
+    poly([[ROAD_HALF,0,za],[ROAD_HALF+0.5,0,za],[ROAD_HALF+0.5,0,zb],[ROAD_HALF,0,zb]], rc);
+    poly([[-ROAD_HALF-0.5,0,za],[-ROAD_HALF,0,za],[-ROAD_HALF,0,zb],[-ROAD_HALF-0.5,0,zb]], rc);
+    if (n % 2 === 0) {
+      for (const lx of [-2, 0, 2]) {
+        poly([[lx-0.06,0,za],[lx+0.06,0,za],[lx+0.06,0,zb],[lx-0.06,0,zb]], "#e8e8e8");
+      }
+    }
+  }
+}
+
+function drawSky() {
+  const g = ctx.createLinearGradient(0, 0, 0, HZ);
+  g.addColorStop(0, "#1e3a8a");
+  g.addColorStop(1, "#9ad1ff");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, HZ);
+  ctx.fillStyle = "#2f7d32";
+  ctx.fillRect(0, HZ, W, H - HZ);
+
+  ctx.fillStyle = "rgba(255,240,170,0.9)";
+  ctx.beginPath();
+  ctx.arc(W * 0.75 - camX * 6, HZ - 60, 28, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#3b6b4a";
+  ctx.beginPath();
+  ctx.moveTo(0, HZ);
+  for (let x = 0; x <= W; x += 20) {
+    ctx.lineTo(x, HZ - 22 - 14 * Math.sin(x * 0.02 + dist * 0.0008 + curve * 4000));
+  }
+  ctx.lineTo(W, HZ);
+  ctx.fill();
+}
+
+function drawFog() {
+  const g = ctx.createLinearGradient(0, HZ - 6, 0, HZ + 45);
+  g.addColorStop(0, "rgba(154,209,255,1)");
+  g.addColorStop(1, "rgba(154,209,255,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, HZ - 6, W, 51);
+}
+
+function statBar(label, v, y) {
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ddd";
+  ctx.font = "15px Arial";
+  ctx.fillText(label, 44, y);
+  ctx.fillStyle = "#444";
+  ctx.fillRect(150, y - 12, 250, 13);
+  ctx.fillStyle = "#4ade80";
+  ctx.fillRect(150, y - 12, 250 * Math.max(0.05, Math.min(1, v)), 13);
+}
+
+function drawMenu() {
+  const c = car();
+  const paint = PAINTS[paintIdx[carIdx]];
+
+  ctx.fillStyle = "rgba(0,0,0,0.72)";
+  ctx.fillRect(16, 10, W - 32, 224);
+
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.font = "bold 24px Arial";
+  ctx.fillText("CAR DODGE 3D  -  GARAGE", W / 2, 40);
+
+  ctx.font = "bold 28px Arial";
+  ctx.fillText("◀  " + (carIdx + 1) + ". " + c.name + "  ▶", W / 2, 80);
+  ctx.font = "15px Arial";
+  ctx.fillStyle = "#bbb";
+  ctx.fillText(c.desc, W / 2, 102);
+
+  statBar("Top speed", c.maxSpeed / 5.0, 134);
+  statBar("Acceleration", c.accel / 0.04, 158);
+  statBar("Handling", c.steer / 0.34, 182);
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 18px Arial";
+  ctx.fillText("Paint: " + paint.name + "   (↑ ↓)", W / 2, 216);
+
+  ctx.fillStyle = "rgba(0,0,0,0.65)";
+  ctx.fillRect(0, H - 60, W, 60);
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 20px Arial";
+  ctx.fillText("Press Enter / Space or tap the middle to start", W / 2, H - 28);
+}
+
+// ---------- game loop ----------
+function update(dt) {
+  if (state === "menu") {
+    dist += 0.8 * dt;
+    curve = Math.sin(dist * 0.0035) * 0.00045;
+    for (const s of scenery) {
+      s.z -= 0.8 * dt;
+      if (s.z < 0.5) { s.z += 200; s.x = (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 9); }
+    }
+    return;
+  }
+
+  if (gameOver) { shake *= 0.9; return; }
+
+  const c = car();
+
+  // steering
+  let dir = 0;
+  if (keys["ArrowLeft"] || keys["a"] || keys["A"]) dir -= 1;
+  if (keys["ArrowRight"] || keys["d"] || keys["D"]) dir += 1;
+  if (touchDir) dir = touchDir;
+  player.vx += (dir * c.steer - player.vx) * 0.22 * dt;
+  player.x += player.vx * dt;
+  const lim = ROAD_HALF - c.w / 2 - 0.1;
+  player.x = Math.max(-lim, Math.min(lim, player.x));
+
+  // speed control
+  const up = keys["ArrowUp"] || keys["w"] || keys["W"];
+  const down = keys["ArrowDown"] || keys["s"] || keys["S"];
+  if (autoMode) {
+    autoSpeed = Math.min(c.maxSpeed * 0.85, autoSpeed + 0.0006 * dt);
+    if (up) speed += c.accel * dt;
+    else if (down) speed -= 0.05 * dt;
+    else speed += (autoSpeed - speed) * 0.02 * dt;
+  } else {
+    if (up) speed += c.accel * 0.85 * dt;
+    if (down) speed -= 0.05 * dt;
+  }
+  speed = Math.max(0.8, Math.min(c.maxSpeed, speed));
+  dist += speed * dt;
+  curve = Math.sin(dist * 0.0035) * 0.00045;
+
+  camX += (player.x * 0.55 - camX) * 0.1 * dt;
+
+  // traffic drives the same way, slower than you
+  const rel = speed * 0.6;
+  spawnTimer -= rel * dt;
+  if (spawnTimer <= 0) {
+    spawnWave();
+    spawnTimer = Math.max(40, 70 - speed * 8);
+  }
+  for (const e of enemies) {
+    e.z -= rel * dt;
+    const hitZ = (c.l + e.def.l) / 2 - 0.3;
+    const hitX = (c.w + e.def.w) / 2 - 0.1;
+    if (Math.abs(e.z - PLAYER_Z) < hitZ && Math.abs(e.x - player.x) < hitX) {
+      gameOver = true;
+      shake = 14;
+      best = Math.max(best, Math.floor(dist / 10));
+    }
+  }
+  enemies = enemies.filter(e => e.z > -6);
+
+  for (const s of scenery) {
+    s.z -= speed * dt;
+    if (s.z < 0.5) { s.z += 200; s.x = (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 9); }
+  }
+}
+
+function draw() {
+  ctx.save();
+  if (shake > 0.5) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+
+  drawSky();
+  drawRoad();
+  drawFog();
+
+  const items = [];
+  for (const s of scenery) items.push({ z: s.z, draw: () => drawTree(s) });
+  for (const e of enemies) items.push({ z: e.z, draw: () => drawCar(e.def, e.x, e.z, e.col) });
+  items.push({ z: PLAYER_Z, draw: () => drawCar(car(), player.x, PLAYER_Z, PAINTS[paintIdx[carIdx]].c) });
+  items.sort((a, b) => b.z - a.z);
+  items.forEach(i => i.draw());
+
+  ctx.restore();
+
+  if (state === "menu") { drawMenu(); return; }
+
+  // HUD
+  ctx.fillStyle = "rgba(0,0,0,0.45)";
+  ctx.fillRect(0, 0, W, 40);
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 18px Arial";
+  ctx.textAlign = "left";
+  ctx.fillText("Score: " + Math.floor(dist / 10), 12, 26);
+  ctx.textAlign = "center";
+  ctx.fillText((speed * 50 | 0) + " km/h " + (autoMode ? "(AUTO)" : "(MANUAL)"), W / 2, 26);
+  ctx.textAlign = "right";
+  ctx.fillText("Best: " + best, W - 12, 26);
+
+  if (gameOver) {
+    ctx.fillStyle = "rgba(0,0,0,0.7)";
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#fff";
+    ctx.textAlign = "center";
+    ctx.font = "bold 48px Arial";
+    ctx.fillText("CRASH!", W / 2, H / 2 - 20);
+    ctx.font = "22px Arial";
+    ctx.fillText("Score: " + Math.floor(dist / 10), W / 2, H / 2 + 20);
+    ctx.fillText("Space / tap: retry", W / 2, H / 2 + 56);
+    ctx.fillText("C / GARAGE button: change car", W / 2, H / 2 + 86);
+  }
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(2.5, (now - last) / 16.667);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ---------- input ----------
+const n = CARS.length;
+function handleMenuKey(k) {
+  if (k === "ArrowLeft" || k === "a" || k === "A") carIdx = (carIdx + n - 1) % n;
+  else if (k === "ArrowRight" || k === "d" || k === "D") carIdx = (carIdx + 1) % n;
+  else if (k === "ArrowUp" || k === "w" || k === "W") paintIdx[carIdx] = (paintIdx[carIdx] + 1) % PAINTS.length;
+  else if (k === "ArrowDown" || k === "s" || k === "S") paintIdx[carIdx] = (paintIdx[carIdx] + PAINTS.length - 1) % PAINTS.length;
+  else if (k >= "1" && k <= String(n)) carIdx = Number(k) - 1;
+  else if (k === "Enter" || k === " ") startGame();
+}
+
+window.addEventListener("keydown", e => {
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", " "].includes(e.key)) e.preventDefault();
+  if (e.repeat && state === "menu") return;
+  keys[e.key] = true;
+  if (state === "menu") { handleMenuKey(e.key); return; }
+  if (e.key === " " && gameOver) resetWorld();
+  if (e.key === "m" || e.key === "M") autoMode = !autoMode;
+  if (e.key === "c" || e.key === "C") goGarage();
+});
+window.addEventListener("keyup", e => { keys[e.key] = false; });
+
+canvas.addEventListener("pointerdown", e => {
+  const r = canvas.getBoundingClientRect();
+  const xf = (e.clientX - r.left) / r.width;
+  if (state === "menu") {
+    if (xf < 0.25) handleMenuKey("ArrowLeft");
+    else if (xf > 0.75) handleMenuKey("ArrowRight");
+    else startGame();
+    return;
+  }
+  if (gameOver) { resetWorld(); return; }
+  touchDir = xf < 0.5 ? -1 : 1;
+});
+canvas.addEventListener("pointerup", () => { touchDir = 0; });
+canvas.addEventListener("pointerleave", () => { touchDir = 0; });
+
+function holdButton(id, key) {
+  const el = document.getElementById(id);
+  el.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    if (state === "menu") { handleMenuKey(key); return; }
+    keys[key] = true;
+    if (gameOver) resetWorld();
+  });
+  const off = e => { e.preventDefault(); keys[key] = false; };
+  el.addEventListener("pointerup", off);
+  el.addEventListener("pointerleave", off);
+}
+holdButton("left", "ArrowLeft");
+holdButton("right", "ArrowRight");
+holdButton("up", "ArrowUp");
+holdButton("down", "ArrowDown");
+document.getElementById("mode").addEventListener("pointerdown", e => { e.preventDefault(); autoMode = !autoMode; });
+document.getElementById("garage").addEventListener("pointerdown", e => { e.preventDefault(); goGarage(); });
+
+resetWorld();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
